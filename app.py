@@ -23,57 +23,43 @@ st.set_page_config(
     menu_items={'Get Help': None, 'Report a bug': None, 'About': None}
 )
 
-# ========== PENYIMPAN SESI AKTIF DI MEMORI SERVER ==========
+# ========== PENYIMPAN SESI AKTIF DENGAN TOKEN ACAK ==========
 @st.cache_resource
 def get_active_sessions() -> dict:
+    # Struktur: {password: {"sid": str, "token": str, "expires": datetime}}
     return {}
-
-# ========== FUNGSI TOKEN UNTUK URL ==========
-def _generate_token(password: str) -> str:
-    # Membuat hash unik (tidak bisa dibaca sebagai password asli)
-    return hashlib.sha256(password.encode()).hexdigest()[:16]
 
 # ========== PROTEKSI PASSWORD & SINGLE SESSION ==========
 def check_member_password() -> bool:
     active_sessions = get_active_sessions()
-
-    # 1. Cek apakah ada token login di URL (Untuk fitur "Ingat Saya" saat di-refresh)
     url_token = st.query_params.get("auth")
-    
-    # Ambil daftar password valid
+
+    # 1. Wajib baca dari st.secrets tanpa fallback password default
     try:
         secret_raw = st.secrets["APP_PASSWORDS"]
     except Exception:
-        secret_raw = "CUAN2026"
+        st.error("⚠️ Konfigurasi APP_PASSWORDS belum diatur di Streamlit Secrets. Hubungi Admin.")
+        return False
 
-    if isinstance(secret_raw, (list, tuple)):
-        valid_list = [str(p).strip() for p in secret_raw]
-    else:
-        valid_list = [p.strip() for p in str(secret_raw).split(",") if p.strip()]
+    valid_list = [str(p).strip() for p in (secret_raw if isinstance(secret_raw, (list, tuple)) else str(secret_raw).split(",")) if str(p).strip()]
 
-    # Jika URL punya token dan cocok dengan hash password kita
-    if url_token:
-        for pwd in valid_list:
-            if hmac.compare_digest(url_token, _generate_token(pwd)):
-                st.session_state["is_member_authenticated"] = True
-                st.session_state["logged_in_pwd"] = pwd
-                
-                # Set SID untuk single session
-                if "sid" not in st.query_params:
-                    st.query_params["sid"] = str(uuid.uuid4())
-                current_sid = st.query_params["sid"]
-                
-                active_sessions[pwd] = current_sid
-                return True
-
-    # 2. Cek session state biasa
     if "sid" not in st.query_params:
         st.query_params["sid"] = str(uuid.uuid4())
     current_sid = st.query_params["sid"]
-    logged_pwd = st.session_state.get("logged_in_pwd")
 
+    # 2. Validasi token dinamis sementara (bukan hash password permanen)
+    if url_token:
+        now = datetime.now()
+        for pwd, sess in list(active_sessions.items()):
+            if hmac.compare_digest(url_token, sess["token"]) and now < sess["expires"]:
+                st.session_state["is_member_authenticated"] = True
+                st.session_state["logged_in_pwd"] = pwd
+                return True
+
+    # 3. Cek session state biasa
+    logged_pwd = st.session_state.get("logged_in_pwd")
     if st.session_state.get("is_member_authenticated", False) and logged_pwd:
-        if active_sessions.get(logged_pwd) == current_sid:
+        if logged_pwd in active_sessions and active_sessions[logged_pwd]["sid"] == current_sid:
             return True
         else:
             st.session_state["is_member_authenticated"] = False
@@ -82,7 +68,7 @@ def check_member_password() -> bool:
                 del st.query_params["auth"]
             st.warning("⚠️ Sesi Anda telah berakhir karena akun ini baru saja dibuka di perangkat/browser lain.")
 
-    # 3. Tampilkan Layar Login
+    # 4. Tampilkan Layar Login
     st.markdown("<br>", unsafe_allow_html=True)
     col_l, col_c, col_r = st.columns([1, 2, 1])
     with col_c:
@@ -97,12 +83,18 @@ def check_member_password() -> bool:
             if not valid_list:
                 st.error("⚠️ Sistem akses belum dikonfigurasi oleh admin.")
             elif any(hmac.compare_digest(clean_input, valid) for valid in valid_list):
-                active_sessions[clean_input] = current_sid
+                # Generate random token yang berlaku 12 jam
+                random_token = uuid.uuid4().hex
+                active_sessions[clean_input] = {
+                    "sid": current_sid,
+                    "token": random_token,
+                    "expires": datetime.now() + timedelta(hours=12)
+                }
                 st.session_state["is_member_authenticated"] = True
                 st.session_state["logged_in_pwd"] = clean_input
                 
                 # Simpan token di URL
-                st.query_params["auth"] = _generate_token(clean_input)
+                st.query_params["auth"] = random_token
                 st.rerun()
             else:
                 st.error("❌ Kode akses salah atau sudah dicabut. Hubungi admin.")
@@ -125,26 +117,6 @@ IS_CLOUD = (
     or os.path.exists('/mount/src')
 )
 
-ENABLE_NEWS = not IS_CLOUD
-ENABLE_SENTIMENT = not IS_CLOUD
-ENABLE_MULTI_TICKER_ML = True
-
-# ========== IMPORT OPSIONAL ==========
-FEEDPARSER_AVAILABLE = False
-TEXTBLOB_AVAILABLE = False
-if ENABLE_NEWS:
-    try:
-        import feedparser
-        FEEDPARSER_AVAILABLE = True
-    except ImportError:
-        pass
-if ENABLE_SENTIMENT:
-    try:
-        from textblob import TextBlob
-        TEXTBLOB_AVAILABLE = True
-    except ImportError:
-        pass
-
 try:
     from sklearn.ensemble import RandomForestClassifier
     from sklearn.model_selection import train_test_split
@@ -166,6 +138,7 @@ else:
     SCANNER_CACHE_TTL = 1800
 
 TIMEFRAMES = {"1d": "1d", "1wk": "1wk", "1mo": "1mo"}
+TF_UNIT = {"1d": "hari", "1wk": "minggu", "1mo": "bulan"}
 DEFAULT_TICKER = "^JKSE"
 IHSG_BLUE_CHIPS = [
     "BBRI.JK", "BBCA.JK", "BMRI.JK", "TLKM.JK", "ASII.JK",
@@ -302,9 +275,9 @@ def round_idx_tick(price: float, ticker: str = "", mode: str = "nearest") -> flo
         return float(np.ceil(price / tick) * tick)
     return float(round(price / tick) * tick)
 
-# ========== FUNDAMENTAL SUMMARY ==========
+# ========== FUNDAMENTAL DATA (GABUNG SUMMARY & DETAILS) ==========
 @st.cache_data(ttl=3600, show_spinner=False)
-def get_fundamental_summary(ticker: str) -> Dict[str, Any]:
+def get_fundamental_data(ticker: str) -> Dict[str, Any]:
     if not ticker or ticker.startswith("^"):
         return {}
     try:
@@ -341,6 +314,12 @@ def get_fundamental_summary(ticker: str) -> Dict[str, Any]:
             "MarketCap": float(mcap) if mcap is not None else None,
             "DivYield": div_yield_pct,
             "ROE": roe_pct,
+            "sector": info.get('sector'),
+            "ROA": info.get('returnOnAssets'),
+            "DebtToEquity": info.get('debtToEquity'),
+            "ProfitMargin": info.get('profitMargins'),
+            "RevenueGrowth": info.get('revenueGrowth'),
+            "EarningsGrowth": info.get('earningsGrowth'),
         }
     except Exception:
         return {}
@@ -453,29 +432,6 @@ def show_notification(message: str, type: str = "toast", icon: str = "ℹ️"):
         else:
             st.info(message)
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def get_fundamental_details(ticker: str) -> Dict[str, Any]:
-    if not ticker or ticker.startswith("^"):
-        return {}
-    try:
-        obj = yf.Ticker(ticker)
-        info = obj.info
-        return {
-            'pe': info.get('trailingPE'),
-            'pb': info.get('priceToBook'),
-            'div_yield': info.get('dividendYield'),
-            'market_cap': info.get('marketCap'),
-            'sector': info.get('sector'),
-            'roa': info.get('returnOnAssets'),
-            'roe': info.get('returnOnEquity'),
-            'debt_to_equity': info.get('debtToEquity'),
-            'profit_margin': info.get('profitMargins'),
-            'revenue_growth': info.get('revenueGrowth'),
-            'earnings_growth': info.get('earningsGrowth'),
-        }
-    except Exception:
-        return {}
-
 @st.cache_data(ttl=21600, show_spinner=False)
 def check_upcoming_corporate_event(ticker: str) -> Optional[str]:
     if not ticker or not ticker.upper().endswith(".JK"):
@@ -513,7 +469,7 @@ def get_ticker_sector(ticker: str) -> Optional[str]:
 # ========== AI MODERN: ADX REGIME + XAI + DYNAMIC SIZING ==========
 @st.cache_data(ttl=3600, show_spinner=False)
 def get_cached_fundamental(ticker: str) -> Dict[str, Any]:
-    return get_fundamental_summary(ticker)
+    return get_fundamental_data(ticker)
 
 def detect_market_regime(df: pd.DataFrame) -> Dict[str, Any]:
     if df is None or len(df) < 20:
@@ -818,35 +774,37 @@ def create_labels(df: pd.DataFrame, forward_days: int = 5) -> pd.Series:
     label[future_return.isna()] = -1
     return label
 
-def train_ml_model(features: pd.DataFrame, labels: pd.Series):
+def train_ml_model(features: pd.DataFrame, labels: pd.Series) -> Tuple[Any, float]:
     if not SKLEARN_AVAILABLE or len(features) < 50:
-        return None
+        return None, 0.0
     try:
         if labels.nunique() < 2:
-            return None
+            return None, 0.0
+        val_acc = 0.0
         if len(features) >= 100:
+            # WAJIB shuffle=False untuk data time-series saham!
             X_tr, X_val, y_tr, y_val = train_test_split(
-                features, labels, test_size=0.2, random_state=42
+                features, labels, test_size=0.2, shuffle=False
             )
-            probe = RandomForestClassifier(n_estimators=50, max_depth=6, random_state=42)
-            probe.fit(X_tr, y_tr)
-            try:
-                _ = accuracy_score(y_val, probe.predict(X_val))
-            except Exception:
-                pass
+            if y_tr.nunique() >= 2 and y_val.nunique() >= 2:
+                probe = RandomForestClassifier(n_estimators=50, max_depth=6, random_state=42)
+                probe.fit(X_tr, y_tr)
+                val_acc = float(accuracy_score(y_val, probe.predict(X_val))) * 100
+
         model = RandomForestClassifier(n_estimators=80, max_depth=6, random_state=42)
         model.fit(features, labels)
-        return model
+        return model, val_acc
     except Exception:
-        return None
+        return None, 0.0
 
-def ml_prediction_score(df: pd.DataFrame, volume: pd.Series, ticker: str, forward_days: int = 5) -> float:
+def ml_prediction_score(df: pd.DataFrame, volume: pd.Series, ticker: str, timeframe: str = "1d", forward_days: int = 5) -> float:
     if not SKLEARN_AVAILABLE or df.empty or len(df) < 60:
         return 0.5
-    sig = f"{ticker}:{len(df)}:{safe_last(df['Close'], 0):.4f}"
+    sig = f"{ticker}:{len(df)}:{safe_last(df['Close'], 0):.4f}:{timeframe}"
     cache_key = f"_ml_pred_{ticker}"
     cached = st.session_state.get(cache_key)
     if cached and cached.get('sig') == sig:
+        st.session_state[f"_ml_acc_{ticker}"] = cached.get('val_acc', 0.0)
         return cached['prob']
     features = build_ml_features(df, volume)
     labels = create_labels(df, forward_days)
@@ -857,88 +815,20 @@ def ml_prediction_score(df: pd.DataFrame, volume: pd.Series, ticker: str, forwar
     y = labels[valid]
     if len(X) < 30:
         return 0.5
-    model = train_ml_model(X, y)
+    
+    model, val_acc = train_ml_model(X, y)
     if model is None:
         return 0.5
+        
     latest = features.iloc[-1:].fillna(0)
     try:
         prob = float(model.predict_proba(latest)[0][1])
     except Exception:
         return 0.5
-    st.session_state[cache_key] = {'sig': sig, 'prob': prob}
+        
+    st.session_state[cache_key] = {'sig': sig, 'prob': prob, 'val_acc': val_acc}
+    st.session_state[f"_ml_acc_{ticker}"] = val_acc
     return prob
-
-# ========== MULTI-TICKER GLOBAL ML (LEGACY) ==========
-@st.cache_data(ttl=3600, max_entries=2)
-def build_multi_ticker_dataset(tickers: List[str], period: str = "2y"):
-    all_dfs = []
-    for t in tickers:
-        try:
-            df = yf.download(t, period=period, interval="1d", progress=False, auto_adjust=False)
-            if df.empty or len(df) < 50:
-                continue
-            if isinstance(df.columns, pd.MultiIndex):
-                df.columns = df.columns.get_level_values(0)
-            df = df[['Open','High','Low','Close','Volume']].copy().dropna()
-            df['RSI'] = ta.momentum.rsi(df['Close'], window=14)
-            macd = ta.trend.MACD(df['Close'])
-            df['MACD'] = macd.macd()
-            df['MACD_signal'] = macd.macd_signal()
-            df['SMA20'] = df['Close'].rolling(20).mean()
-            df['SMA50'] = df['Close'].rolling(50).mean()
-            df['Volume_MA'] = df['Volume'].rolling(20).mean()
-            df['return_5d'] = df['Close'].pct_change(5)
-            df['volatility'] = df['Close'].pct_change().rolling(10).std()
-            df['target'] = (df['Close'].shift(-5) > df['Close']).astype(int)
-            all_dfs.append(df.dropna())
-        except Exception:
-            continue
-    if not all_dfs:
-        return pd.DataFrame()
-    return pd.concat(all_dfs, ignore_index=True)
-
-def train_global_model(tickers: List[str]):
-    if not SKLEARN_AVAILABLE:
-        return None, []
-    all_X, all_y = [], []
-    for t in tickers:
-        try:
-            df = yf.download(t, period="2y", interval="1d", progress=False, auto_adjust=False)
-            if df.empty or len(df) < 60:
-                continue
-            if isinstance(df.columns, pd.MultiIndex):
-                df.columns = df.columns.get_level_values(0)
-            df = df[['Open', 'High', 'Low', 'Close', 'Volume']].dropna()
-            df = add_indicators(df)
-            feats = extract_standardized_features(df, df['Volume'])
-            target = (df['Close'].shift(-5) > df['Close']).astype(int)
-            valid = df['Close'].shift(-5).notna()
-            if valid.sum() > 0:
-                all_X.append(feats[valid])
-                all_y.append(target[valid])
-        except Exception:
-            continue
-    if not all_X:
-        return None, []
-    X = pd.concat(all_X, ignore_index=True)
-    y = pd.concat(all_y, ignore_index=True)
-    if len(X) < 100 or y.nunique() < 2:
-        return None, []
-    model = RandomForestClassifier(n_estimators=100, max_depth=8, random_state=42, n_jobs=-1)
-    model.fit(X, y)
-    return model, list(X.columns)
-
-def get_global_ml_probability(ticker_df: pd.DataFrame, volume: pd.Series, global_model, feature_names) -> float:
-    if global_model is None or not feature_names:
-        return 0.5
-    features = extract_standardized_features(ticker_df, volume)
-    if features.empty or not all(c in features.columns for c in feature_names):
-        return 0.5
-    latest = features[feature_names].iloc[-1:].fillna(0)
-    try:
-        return float(global_model.predict_proba(latest)[0][1])
-    except Exception:
-        return 0.5
 
 # ========== SMART MONEY ==========
 def calculate_smart_money_score_normalized(df):
@@ -1039,37 +929,43 @@ def get_macro_signal():
 @st.cache_data(ttl=CACHE_TTL, max_entries=10)
 def get_sector_rotation():
     sectors = {
-        "Bank": ["BBRI.JK","BMRI.JK","BBCA.JK"],
-        "Mining": ["ADRO.JK","ITMG.JK","ANTM.JK"],
-        "Telco": ["TLKM.JK","EXCL.JK","ISAT.JK"],
-        "Consumer": ["ICBP.JK","INDF.JK","UNVR.JK"]
+        "Bank": ["BBRI.JK", "BMRI.JK", "BBCA.JK"],
+        "Mining": ["ADRO.JK", "ITMG.JK", "ANTM.JK"],
+        "Telco": ["TLKM.JK", "EXCL.JK", "ISAT.JK"],
+        "Consumer": ["ICBP.JK", "INDF.JK", "UNVR.JK"]
     }
+    all_tickers = [t for group in sectors.values() for t in group]
+    try:
+        # Optimasi: 1 request batch untuk semua sektor (Hemat RAM & Anti Rate-Limit)
+        raw = yf.download(all_tickers, period="5d", progress=False, auto_adjust=False, group_by="ticker", threads=True)
+    except Exception:
+        return "Neutral", {}
+
+    if raw is None or raw.empty:
+        return "Neutral", {}
+
     sector_perf = {}
     for sector, tickers in sectors.items():
         returns = []
         for t in tickers:
             try:
-                df = yf.download(t, period="5d", progress=False, auto_adjust=False)
-                if df.empty:
-                    continue
-                if isinstance(df.columns, pd.MultiIndex):
-                    df.columns = df.columns.get_level_values(0)
-                close = df['Close'].squeeze()
-                if isinstance(close, pd.DataFrame) or len(close) < 2:
-                    continue
-                first = close.iloc[0]
-                if first == 0 or pd.isna(first):
-                    continue
-                ret = (safe_last(close) - first) / first
-                returns.append(float(ret))
+                if isinstance(raw.columns, pd.MultiIndex):
+                    if t not in raw.columns.get_level_values(0):
+                        continue
+                    close = raw[t]['Close'].dropna()
+                else:
+                    close = raw['Close'].dropna()
+                
+                if len(close) >= 2 and close.iloc[0] > 0:
+                    returns.append(float((close.iloc[-1] - close.iloc[0]) / close.iloc[0]))
             except Exception:
                 continue
         if returns:
             sector_perf[sector] = sum(returns) / len(returns)
+
     if not sector_perf:
-        return "Neutral", sector_perf
-    best = max(sector_perf, key=sector_perf.get)
-    return best, sector_perf
+        return "Neutral", {}
+    return max(sector_perf, key=sector_perf.get), sector_perf
 
 @st.cache_data(ttl=CACHE_TTL, max_entries=10)
 def get_portfolio_current_prices(tickers: List[str]) -> Dict[str, Optional[float]]:
@@ -1200,21 +1096,6 @@ def backtest_strategy(df, initial_capital=1000000, rsi_buy=35, rsi_sell=70,
         'realized_pnls': realized_pnls,
     }
 
-def get_news_sentiment():
-    if not (ENABLE_NEWS and FEEDPARSER_AVAILABLE and ENABLE_SENTIMENT and TEXTBLOB_AVAILABLE):
-        return None
-    try:
-        feed = feedparser.parse('https://www.cnbcindonesia.com/news/rss')
-        sentiments = []
-        for entry in feed.entries[:10]:
-            blob = TextBlob(entry.title)
-            sentiments.append(blob.sentiment.polarity)
-        if sentiments:
-            return sum(sentiments) / len(sentiments)
-        return 0.0
-    except Exception:
-        return None
-
 @st.cache_data(ttl=CACHE_TTL, max_entries=10)
 def get_multi_timeframe_trend(ticker):
     daily = load_data(ticker, "1d")
@@ -1236,7 +1117,7 @@ def get_multi_timeframe_trend(ticker):
         "Monthly": trend(monthly)
     }
 
-def get_all_signals(df, volume, ticker):
+def get_all_signals(df, volume, ticker, timeframe):
     ai_score = calculate_ai_score(df, volume)
     smart_score, smart_status = calculate_smart_money(df)
     macro_status, macro_score = get_macro_signal()
@@ -1268,7 +1149,7 @@ def get_all_signals(df, volume, ticker):
     }
 
 def weighted_decision_engine(df, volume, ticker, timeframe="1d"):
-    signals = get_all_signals(df, volume, ticker)
+    signals = get_all_signals(df, volume, ticker, timeframe)
     tech_score = signals['ai_score'] / 5
     smart_map = {"Accumulation": 1, "Neutral": 0.5, "Distribution": 0, "Data Tidak Cukup": 0.5}
     smart_score = smart_map.get(signals['smart_status'], 0.5)
@@ -1310,12 +1191,12 @@ def weighted_decision_engine(df, volume, ticker, timeframe="1d"):
     return round(final_score * 100, 2)
 
 # ========== ENSEMBLE AI SCORE ==========
-def ensemble_ai_score(df: pd.DataFrame, volume: pd.Series, ticker: str) -> Tuple[float, Dict]:
+def ensemble_ai_score(df: pd.DataFrame, volume: pd.Series, ticker: str, timeframe: str) -> Tuple[float, Dict]:
     rule_score = calculate_rule_score_raw(df, volume)
     if st.session_state.global_ml_model is not None:
         ml_prob = get_global_ml_probability(df, volume, st.session_state.global_ml_model, st.session_state.global_feature_names)
     else:
-        ml_prob = ml_prediction_score(df, volume, ticker, forward_days=5)
+        ml_prob = ml_prediction_score(df, volume, ticker, timeframe, forward_days=5)
     smart_score = calculate_smart_money_score_normalized(df)
     macro_score = get_macro_score_normalized()
     reward_score = momentum_reward_score(df, lookback=20)
@@ -1409,6 +1290,8 @@ with st.sidebar:
         st.session_state.pop('_ai_final_score', None)
 
     timeframe = st.selectbox("Timeframe", list(TIMEFRAMES.keys()))
+    unit_label = TF_UNIT.get(timeframe, "periode")
+    
     st.markdown("### ⚙️ Pengaturan Alert")
 
     st.slider(
@@ -1533,18 +1416,18 @@ col3.metric("Hari Ini - Terendah", f"{last_low:.2f}")
 col4.metric("ATR (14)", atr_display_str, help=atr_help_text)
 
 # ===== FUNDAMENTAL SUMMARY DI HEADER =====
-fund_summary = get_fundamental_summary(ticker)
-if fund_summary:
+fund_data = get_fundamental_data(ticker)
+if fund_data:
     def _fmt_metric(val, suffix="x", is_pct=False):
         if val is None or (isinstance(val, float) and pd.isna(val)):
             return "N/A"
         return f"{val:.2f}{suffix}" if not is_pct else f"{val:.2f}%"
 
-    per_txt = _fmt_metric(fund_summary.get("PER"), "x")
-    pbv_txt = _fmt_metric(fund_summary.get("PBV"), "x")
-    mcap_val = fund_summary.get("MarketCap")
+    per_txt = _fmt_metric(fund_data.get("PER"), "x")
+    pbv_txt = _fmt_metric(fund_data.get("PBV"), "x")
+    mcap_val = fund_data.get("MarketCap")
     mcap_t = f"Rp {mcap_val/1e12:.2f} T" if (mcap_val is not None and not pd.isna(mcap_val)) else "N/A"
-    div_txt = _fmt_metric(fund_summary.get("DivYield"), "%", is_pct=True)
+    div_txt = _fmt_metric(fund_data.get("DivYield"), "%", is_pct=True)
     st.caption(f"🏢 **Fundamental:** PER: `{per_txt}` | PBV: `{pbv_txt}` | Market Cap: `{mcap_t}` | Div. Yield: `{div_txt}`")
 else:
     st.caption("🏢 **Fundamental:** `N/A` (indeks atau data Yahoo tidak tersedia)")
@@ -1564,9 +1447,9 @@ st.markdown(f"""
 st.markdown("---")
 
 # ========== HITUNG SEKALI UNTUK TAB 0 & TAB 2 ==========
-raw_ens_main, brk_main = ensemble_ai_score(data, volume, ticker)
-sig_main = get_all_signals(data, volume, ticker)
-fund_adj_main, fund_msg_main = evaluate_fundamental_adjustment(get_fundamental_summary(ticker))
+raw_ens_main, brk_main = ensemble_ai_score(data, volume, ticker, timeframe)
+sig_main = get_all_signals(data, volume, ticker, timeframe)
+fund_adj_main, fund_msg_main = evaluate_fundamental_adjustment(fund_data)
 reg_main = detect_market_regime(data)
 regime_adj_main = reg_main["adj"]
 total_adj_main = fund_adj_main + regime_adj_main
@@ -1577,6 +1460,7 @@ xai_reasons_main = generate_xai_explanation(
     brk_main, sig_main['macro_status'], fund_adj=fund_adj_main, regime_adj=regime_adj_main
 )
 mtf_main = get_multi_timeframe_trend(ticker)
+ml_val_acc = st.session_state.get(f"_ml_acc_{ticker}", 0.0)
 
 # Sinkronkan ke session_state untuk Tab 4 (Portfolio)
 st.session_state['_ai_risk_pct'] = float(dyn_risk_main)
@@ -1753,6 +1637,9 @@ with tab2:
     st.caption(fund_msg_main)
     st.info(reg_main["desc"])
 
+    if ml_val_acc > 0:
+        st.caption(f"🎯 **Akurasi Validasi Historis (ML):** `{ml_val_acc:.1f}%` (berdasarkan *backtest* data historis)")
+
     with st.expander("🧠 Kenapa AI Memberi Skor Ini? (Penjelasan XAI)", expanded=False):
         for r in xai_reasons_main:
             st.markdown(r)
@@ -1769,11 +1656,11 @@ with tab2:
     st.caption(f"Penyesuaian: **Fundamental {fund_adj_main:+.1f}%** | **Regime ADX {regime_adj_main:+.1f}%** (tidak termasuk breakdown di atas)")
 
     with st.expander("Lihat Detail Komponen"):
-        st.write("**Rule Engine:** Trend (Close>SMA20, SMA20>SMA50, MACD>Signal) + bonus RSI oversold + konfirmasi volume. RSI<30 & harga<SMA20 → di-blacklist (falling knife).")
-        st.write("**ML Model:** RandomForest (probabilitas naik 5 hari ke depan, dengan validasi train/test). Fitur terstandar (rasio): dist_SMA20, dist_SMA50, MACD_diff, vol_ratio, return_5d, volatility.")
+        st.write(f"**Rule Engine:** Trend (Close>SMA20, SMA20>SMA50, MACD>Signal) + bonus RSI oversold + konfirmasi volume. RSI<30 & harga<SMA20 → di-blacklist (falling knife).")
+        st.write(f"**ML Model:** RandomForest (probabilitas naik 5 {unit_label} ke depan, dengan validasi train/test). Fitur terstandar (rasio): dist_SMA20, dist_SMA50, MACD_diff, vol_ratio, return_5d, volatility.")
         st.write("**Smart Money:** CMF, AD trend, volume spike, harga vs SMA20.")
         st.write("**Macro:** IHSG trend, USD/IDR, Nasdaq.")
-        st.write("**Momentum Reward:** Frekuensi hari naik + magnitude (Sharpe-like, sigmoid) dalam 20 hari terakhir.")
+        st.write(f"**Momentum Reward:** Frekuensi hari naik + magnitude (Sharpe-like, sigmoid) dalam 20 {unit_label} terakhir.")
         st.write("**Fundamental Adjustment:** PER ≤ 0 → -10% (rugi). PBV > 8 & ROE tersedia & ROE < 5% → -5%. PBV > 8 & ROE sehat/tidak ada → netral. PER ≤ 15 & PBV ≤ 2 → +5%. Cache 1 jam.")
         st.write("**Market Regime (ADX):** ADX ≥ 25 = Trending Kuat (+3%). 20 ≤ ADX < 25 = Transisi (0%). ADX < 20 = Sideways (-4%). Waspadai false breakout saat sideways.")
         st.write("**Dynamic Position Sizing:** Skor ≥80 & Risk ON → 2% risiko. Skor ≥70 → 1.5%. Skor ≥60 → 1%. Skor <60 → 0.5%. Selalu sesuaikan dengan toleransi pribadi.")
@@ -2207,18 +2094,27 @@ with tab4:
             f"atau memperbesar stop loss untuk menghindari kerugian besar pada satu transaksi."
         )
 
+    # FIX: Sinkronisasi perhitungan Lot dengan Tab 0
     if capital > 0 and risk_percent > 0 and stoploss_price > 0 and last_close > 0:
         risk_amount_calc = capital * (risk_percent / 100)
         price_risk = last_close - stoploss_price
         if price_risk > 0:
-            suggested_shares = int(risk_amount_calc / price_risk)
-            position_value = suggested_shares * last_close
-            st.write(f"**Jumlah saham yang direkomendasikan:** {suggested_shares:,} lembar")
-            st.write(f"**Risiko per transaksi:** Rp {risk_amount_calc:,.2f} ({risk_percent}% dari modal)")
-            st.write(f"Nilai posisi: Rp {position_value:,.2f} ({position_value/capital*100:.1f}% dari modal)")
+            max_shares_by_risk = int(risk_amount_calc / price_risk)
+            rec_lots = max_shares_by_risk // 100
+            position_value = rec_lots * 100 * last_close
+
+            # Otomatis sesuaikan jika melebihi modal
             if position_value > capital:
-                st.error("❌ Nilai posisi melebihi modal! Turunkan jumlah saham atau perbesar stop loss.")
-            elif position_value > capital * 0.5:
+                rec_lots = int(capital // (last_close * 100))
+                position_value = rec_lots * 100 * last_close
+                st.warning("⚠️ Jumlah lot otomatis dibatasi agar tidak melebihi total modal.")
+
+            suggested_shares = rec_lots * 100
+            st.write(f"**Rekomendasi Beli:** {rec_lots:,} Lot ({suggested_shares:,} lembar)")
+            st.write(f"**Risiko per transaksi:** Rp {risk_amount_calc:,.2f} ({risk_percent}% dari modal)")
+            st.write(f"**Nilai posisi:** Rp {position_value:,.2f} ({position_value/capital*100:.1f}% dari modal)")
+            
+            if position_value > capital * 0.5 and rec_lots > 0:
                 st.warning("⚠️ Nilai posisi > 50% modal. Pertimbangkan diversifikasi.")
         else:
             st.warning("Stop loss harus di bawah harga saat ini.")
@@ -2361,29 +2257,22 @@ with tab5:
 with tab6:
     if not ticker.startswith('^'):
         st.subheader("📊 Fundamental Details")
-        fund = get_fundamental_details(ticker)
-        if fund:
-            div_yield_val = fund.get('div_yield')
-            if div_yield_val is not None and pd.notna(div_yield_val):
-                if div_yield_val > 1:
-                    div_str = f"{div_yield_val:.2f}%"
-                else:
-                    div_str = f"{div_yield_val*100:.2f}%"
-            else:
-                div_str = "N/A"
+        if fund_data:
+            div_yield_val = fund_data.get('DivYield')
+            div_str = f"{div_yield_val:.2f}%" if div_yield_val is not None and pd.notna(div_yield_val) else "N/A"
             col1, col2 = st.columns(2)
             with col1:
-                st.metric("PER (TTM)", f"{fund['pe']:.2f}" if pd.notna(fund['pe']) else "N/A")
-                st.metric("PBV", f"{fund['pb']:.2f}" if pd.notna(fund['pb']) else "N/A")
+                st.metric("PER (TTM)", f"{fund_data.get('PER'):.2f}" if pd.notna(fund_data.get('PER')) else "N/A")
+                st.metric("PBV", f"{fund_data.get('PBV'):.2f}" if pd.notna(fund_data.get('PBV')) else "N/A")
                 st.metric("Dividend Yield", div_str)
-                st.metric("Market Cap", f"{fund['market_cap']/1e12:.2f}T" if pd.notna(fund['market_cap']) else "N/A")
-                st.metric("Sektor", fund['sector'] if fund['sector'] else "N/A")
+                st.metric("Market Cap", f"{fund_data.get('MarketCap')/1e12:.2f}T" if pd.notna(fund_data.get('MarketCap')) else "N/A")
+                st.metric("Sektor", fund_data.get('sector') if fund_data.get('sector') else "N/A")
             with col2:
-                st.metric("ROA", f"{fund['roa']*100:.2f}%" if pd.notna(fund['roa']) else "N/A")
-                st.metric("ROE", f"{fund['roe']*100:.2f}%" if pd.notna(fund['roe']) else "N/A")
-                st.metric("Debt to Equity", f"{fund['debt_to_equity']:.2f}" if pd.notna(fund['debt_to_equity']) else "N/A")
-                st.metric("Profit Margin", f"{fund['profit_margin']*100:.2f}%" if pd.notna(fund['profit_margin']) else "N/A")
-                st.metric("Revenue Growth (YoY)", f"{fund['revenue_growth']*100:.2f}%" if pd.notna(fund['revenue_growth']) else "N/A")
+                st.metric("ROA", f"{fund_data.get('ROA', 0)*100:.2f}%" if pd.notna(fund_data.get('ROA')) else "N/A")
+                st.metric("ROE", f"{fund_data.get('ROE', 0):.2f}%" if pd.notna(fund_data.get('ROE')) else "N/A")
+                st.metric("Debt to Equity", f"{fund_data.get('DebtToEquity'):.2f}" if pd.notna(fund_data.get('DebtToEquity')) else "N/A")
+                st.metric("Profit Margin", f"{fund_data.get('ProfitMargin', 0)*100:.2f}%" if pd.notna(fund_data.get('ProfitMargin')) else "N/A")
+                st.metric("Revenue Growth (YoY)", f"{fund_data.get('RevenueGrowth', 0)*100:.2f}%" if pd.notna(fund_data.get('RevenueGrowth')) else "N/A")
         else:
             st.info("Data fundamental tidak tersedia untuk ticker ini.")
     else:
@@ -2447,7 +2336,7 @@ with tab7:
             vol_ok = has_volume(data['Volume']) and safe_last(data['Volume']) > safe_last(data['Volume_MA']) * 1.5
             price_ok = safe_last(data['Close']) > safe_last(data['SMA20'])
             st.write(f"✅ CMF > 0: {cmf_ok}")
-            st.write(f"✅ AD Naik (5 hari): {ad_ok}")
+            st.write(f"✅ AD Naik (5 {unit_label}): {ad_ok}")
             st.write(f"✅ Volume Spike (>1.5x MA): {vol_ok}")
             st.write(f"✅ Harga > SMA20: {price_ok}")
     else:
