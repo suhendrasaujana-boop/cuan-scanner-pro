@@ -48,14 +48,18 @@ def check_member_password() -> bool:
     if url_token:
         now = datetime.now()
         for pwd, sess in list(active_sessions.items()):
-            if hmac.compare_digest(url_token, sess["token"]) and now < sess["expires"]:
-                st.session_state["is_member_authenticated"] = True
-                st.session_state["logged_in_pwd"] = pwd
-                return True
+            # PENGAMAN: Pastikan data lama (teks) tidak bikin error
+            if isinstance(sess, dict) and "token" in sess and "expires" in sess:
+                if hmac.compare_digest(url_token, sess["token"]) and now < sess["expires"]:
+                    st.session_state["is_member_authenticated"] = True
+                    st.session_state["logged_in_pwd"] = pwd
+                    return True
 
     logged_pwd = st.session_state.get("logged_in_pwd")
     if st.session_state.get("is_member_authenticated", False) and logged_pwd:
-        if logged_pwd in active_sessions and active_sessions[logged_pwd]["sid"] == current_sid:
+        sess = active_sessions.get(logged_pwd)
+        # PENGAMAN: Pastikan data lama (teks) tidak bikin error
+        if isinstance(sess, dict) and sess.get("sid") == current_sid:
             return True
         else:
             st.session_state["is_member_authenticated"] = False
