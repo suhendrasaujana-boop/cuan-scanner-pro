@@ -11,6 +11,8 @@ from plotly.subplots import make_subplots
 import os
 import gc
 import joblib
+import hmac
+import uuid
 
 # ========== PAGE CONFIG WAJIB PALING ATAS ==========
 st.set_page_config(
@@ -20,32 +22,57 @@ st.set_page_config(
     menu_items={'Get Help': None, 'Report a bug': None, 'About': None}
 )
 
-# ========== PROTEKSI PASSWORD MEMBER ==========
+# ========== PENYIMPAN SESI AKTIF DI MEMORI SERVER ==========
+@st.cache_resource
+def get_active_sessions() -> dict:
+    # Menyimpan pasangan { "PASSWORD_USER": "ID_BROWSER_AKTIF" }
+    return {}
+
+# ========== PROTEKSI PASSWORD & SINGLE SESSION ==========
 def check_member_password() -> bool:
-    if st.session_state.get("is_member_authenticated", False):
-        return True
+    active_sessions = get_active_sessions()
+
+    # Buat ID unik untuk browser yang sedang membuka halaman ini
+    if "browser_session_id" not in st.session_state:
+        st.session_state["browser_session_id"] = str(uuid.uuid4())
+
+    current_sid = st.session_state["browser_session_id"]
+    logged_pwd = st.session_state.get("logged_in_pwd")
+
+    # Cek apakah user sudah login DAN ID browser-nya masih yang paling baru
+    if st.session_state.get("is_member_authenticated", False) and logged_pwd:
+        if active_sessions.get(logged_pwd) == current_sid:
+            return True
+        else:
+            # Jika ID browser berubah, berarti ada orang lain yang login pakai password ini
+            st.session_state["is_member_authenticated"] = False
+            st.session_state["logged_in_pwd"] = None
+            st.warning("⚠️ Sesi Anda telah berakhir karena akun ini baru saja dibuka di perangkat/browser lain.")
 
     st.markdown("<br>", unsafe_allow_html=True)
     col_l, col_c, col_r = st.columns([1, 2, 1])
     with col_c:
         st.title("🔐 Akses Member")
         st.subheader("Cuan Scanner Pro")
-        st.info("Masukkan **Kode Akses** yang Anda terima setelah pembelian untuk membuka aplikasi.")
+        st.info("1 Kode Akses hanya berlaku untuk **1 perangkat aktif** dalam satu waktu.")
         pwd_input = st.text_input("Kode Akses / Password", type="password", placeholder="Ketik kode akses...")
 
         if st.button("🔓 Masuk ke Aplikasi", type="primary", use_container_width=True):
-            # Mendukung daftar password dipisahkan koma di Secrets, default: CUAN2026
-            try:
-                raw_passwords = st.secrets.get("APP_PASSWORDS", "CUAN2026")
-            except Exception:
-                raw_passwords = "CUAN2026"
-            valid_list = [p.strip() for p in str(raw_passwords).split(",") if p.strip()]
+            # Fallback ke "CUAN2026" jika secrets belum diatur
+            secret_raw = st.secrets.get("APP_PASSWORDS", "CUAN2026")
+            valid_list = [p.strip() for p in str(secret_raw).split(",") if p.strip()]
+            clean_input = pwd_input.strip()
 
-            if pwd_input.strip() in valid_list:
+            if not valid_list:
+                st.error("⚠️ Sistem akses belum dikonfigurasi oleh admin.")
+            elif any(hmac.compare_digest(clean_input, valid) for valid in valid_list):
+                # Daftarkan browser ini sebagai satu-satunya sesi sah (otomatis menendang sesi lama)
+                active_sessions[clean_input] = current_sid
                 st.session_state["is_member_authenticated"] = True
+                st.session_state["logged_in_pwd"] = clean_input
                 st.rerun()
             else:
-                st.error("❌ Kode akses salah atau sudah tidak aktif. Hubungi admin.")
+                st.error("❌ Kode akses salah atau sudah dicabut. Hubungi admin.")
         st.caption("⚠️ Alat bantu analisis & edukasi pasar modal. Bukan rekomendasi investasi.")
     return False
 
@@ -1388,7 +1415,13 @@ with st.sidebar:
 
     st.markdown("---")
     if st.button("🚪 Logout (Keluar Akses)", use_container_width=True):
+        # Hapus sesi aktif dari memori server
+        logged_pwd = st.session_state.get("logged_in_pwd")
+        if logged_pwd and logged_pwd in get_active_sessions():
+            del get_active_sessions()[logged_pwd]
+        
         st.session_state["is_member_authenticated"] = False
+        st.session_state["logged_in_pwd"] = None
         st.rerun()
 
     st.caption("Data dari Yahoo Finance | Update 5 menit")
