@@ -13,6 +13,7 @@ import gc
 import joblib
 import hmac
 import uuid
+import hashlib
 
 # ========== PAGE CONFIG WAJIB PALING ATAS ==========
 st.set_page_config(
@@ -25,30 +26,63 @@ st.set_page_config(
 # ========== PENYIMPAN SESI AKTIF DI MEMORI SERVER ==========
 @st.cache_resource
 def get_active_sessions() -> dict:
-    # Menyimpan pasangan { "PASSWORD_USER": "ID_BROWSER_AKTIF" }
     return {}
+
+# ========== FUNGSI TOKEN UNTUK URL ==========
+def _generate_token(password: str) -> str:
+    # Membuat hash unik (tidak bisa dibaca sebagai password asli)
+    return hashlib.sha256(password.encode()).hexdigest()[:16]
 
 # ========== PROTEKSI PASSWORD & SINGLE SESSION ==========
 def check_member_password() -> bool:
     active_sessions = get_active_sessions()
 
-    # Gunakan URL Query Params agar ID browser tidak berubah saat di-refresh
+    # 1. Cek apakah ada token login di URL (Untuk fitur "Ingat Saya" saat di-refresh)
+    url_token = st.query_params.get("auth")
+    
+    # Ambil daftar password valid
+    try:
+        secret_raw = st.secrets["APP_PASSWORDS"]
+    except Exception:
+        secret_raw = "CUAN2026"
+
+    if isinstance(secret_raw, (list, tuple)):
+        valid_list = [str(p).strip() for p in secret_raw]
+    else:
+        valid_list = [p.strip() for p in str(secret_raw).split(",") if p.strip()]
+
+    # Jika URL punya token dan cocok dengan hash password kita
+    if url_token:
+        for pwd in valid_list:
+            if hmac.compare_digest(url_token, _generate_token(pwd)):
+                st.session_state["is_member_authenticated"] = True
+                st.session_state["logged_in_pwd"] = pwd
+                
+                # Set SID untuk single session
+                if "sid" not in st.query_params:
+                    st.query_params["sid"] = str(uuid.uuid4())
+                current_sid = st.query_params["sid"]
+                
+                active_sessions[pwd] = current_sid
+                return True
+
+    # 2. Cek session state biasa
     if "sid" not in st.query_params:
         st.query_params["sid"] = str(uuid.uuid4())
     current_sid = st.query_params["sid"]
-
     logged_pwd = st.session_state.get("logged_in_pwd")
 
-    # Cek apakah user sudah login DAN ID browser-nya masih yang paling baru
     if st.session_state.get("is_member_authenticated", False) and logged_pwd:
         if active_sessions.get(logged_pwd) == current_sid:
             return True
         else:
-            # Jika ID browser berubah, berarti ada orang lain yang login pakai password ini
             st.session_state["is_member_authenticated"] = False
             st.session_state["logged_in_pwd"] = None
+            if "auth" in st.query_params:
+                del st.query_params["auth"]
             st.warning("⚠️ Sesi Anda telah berakhir karena akun ini baru saja dibuka di perangkat/browser lain.")
 
+    # 3. Tampilkan Layar Login
     st.markdown("<br>", unsafe_allow_html=True)
     col_l, col_c, col_r = st.columns([1, 2, 1])
     with col_c:
@@ -58,26 +92,17 @@ def check_member_password() -> bool:
         pwd_input = st.text_input("Kode Akses / Password", type="password", placeholder="Ketik kode akses...")
 
         if st.button("🔓 Masuk ke Aplikasi", type="primary", use_container_width=True):
-            # Robust secrets parsing
-            try:
-                secret_raw = st.secrets["APP_PASSWORDS"]
-            except Exception:
-                secret_raw = "CUAN2026"
-
-            if isinstance(secret_raw, (list, tuple)):
-                valid_list = [str(p).strip() for p in secret_raw]
-            else:
-                valid_list = [p.strip() for p in str(secret_raw).split(",") if p.strip()]
-
             clean_input = pwd_input.strip()
 
             if not valid_list:
                 st.error("⚠️ Sistem akses belum dikonfigurasi oleh admin.")
             elif any(hmac.compare_digest(clean_input, valid) for valid in valid_list):
-                # Daftarkan browser ini sebagai satu-satunya sesi sah (otomatis menendang sesi lama)
                 active_sessions[clean_input] = current_sid
                 st.session_state["is_member_authenticated"] = True
                 st.session_state["logged_in_pwd"] = clean_input
+                
+                # Simpan token di URL
+                st.query_params["auth"] = _generate_token(clean_input)
                 st.rerun()
             else:
                 st.error("❌ Kode akses salah atau sudah dicabut. Hubungi admin.")
@@ -236,7 +261,6 @@ def fix_ticker(ticker: str) -> str:
     return ticker + '.JK'
 
 def upsert_portfolio_position(ticker: str, entry_date: str, entry_price: float, shares: int, buy_fee: float = 0.0015):
-    """Menambah posisi baru atau menggabungkan (Average Price) jika saham sudah ada, termasuk fee beli 0.15%."""
     net_entry_price = float(entry_price) * (1.0 + buy_fee)
     for item in st.session_state.portfolio:
         if item['ticker'] == ticker:
@@ -1423,14 +1447,16 @@ with st.sidebar:
 
     st.markdown("---")
     if st.button("🚪 Logout (Keluar Akses)", use_container_width=True):
-        # Hapus sesi aktif dari memori server
         logged_pwd = st.session_state.get("logged_in_pwd")
         if logged_pwd and logged_pwd in get_active_sessions():
             del get_active_sessions()[logged_pwd]
         
         st.session_state["is_member_authenticated"] = False
         st.session_state["logged_in_pwd"] = None
-        # Hapus sid dari URL agar sesi benar-benar bersih
+        
+        # Hapus token dari URL agar benar-benar logout
+        if "auth" in st.query_params:
+            del st.query_params["auth"]
         if "sid" in st.query_params:
             del st.query_params["sid"]
         st.rerun()
