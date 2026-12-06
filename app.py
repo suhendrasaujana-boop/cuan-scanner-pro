@@ -26,7 +26,6 @@ st.set_page_config(
 # ========== PENYIMPAN SESI AKTIF DENGAN TOKEN ACAK ==========
 @st.cache_resource
 def get_active_sessions() -> dict:
-    # Struktur: {password: {"sid": str, "token": str, "expires": datetime}}
     return {}
 
 # ========== PROTEKSI PASSWORD & SINGLE SESSION ==========
@@ -34,7 +33,6 @@ def check_member_password() -> bool:
     active_sessions = get_active_sessions()
     url_token = st.query_params.get("auth")
 
-    # 1. Wajib baca dari st.secrets tanpa fallback password default
     try:
         secret_raw = st.secrets["APP_PASSWORDS"]
     except Exception:
@@ -47,7 +45,6 @@ def check_member_password() -> bool:
         st.query_params["sid"] = str(uuid.uuid4())
     current_sid = st.query_params["sid"]
 
-    # 2. Validasi token dinamis sementara (bukan hash password permanen)
     if url_token:
         now = datetime.now()
         for pwd, sess in list(active_sessions.items()):
@@ -56,7 +53,6 @@ def check_member_password() -> bool:
                 st.session_state["logged_in_pwd"] = pwd
                 return True
 
-    # 3. Cek session state biasa
     logged_pwd = st.session_state.get("logged_in_pwd")
     if st.session_state.get("is_member_authenticated", False) and logged_pwd:
         if logged_pwd in active_sessions and active_sessions[logged_pwd]["sid"] == current_sid:
@@ -68,7 +64,6 @@ def check_member_password() -> bool:
                 del st.query_params["auth"]
             st.warning("⚠️ Sesi Anda telah berakhir karena akun ini baru saja dibuka di perangkat/browser lain.")
 
-    # 4. Tampilkan Layar Login
     st.markdown("<br>", unsafe_allow_html=True)
     col_l, col_c, col_r = st.columns([1, 2, 1])
     with col_c:
@@ -83,7 +78,6 @@ def check_member_password() -> bool:
             if not valid_list:
                 st.error("⚠️ Sistem akses belum dikonfigurasi oleh admin.")
             elif any(hmac.compare_digest(clean_input, valid) for valid in valid_list):
-                # Generate random token yang berlaku 12 jam
                 random_token = uuid.uuid4().hex
                 active_sessions[clean_input] = {
                     "sid": current_sid,
@@ -93,7 +87,6 @@ def check_member_password() -> bool:
                 st.session_state["is_member_authenticated"] = True
                 st.session_state["logged_in_pwd"] = clean_input
                 
-                # Simpan token di URL
                 st.query_params["auth"] = random_token
                 st.rerun()
             else:
@@ -829,6 +822,18 @@ def ml_prediction_score(df: pd.DataFrame, volume: pd.Series, ticker: str, timefr
     st.session_state[cache_key] = {'sig': sig, 'prob': prob, 'val_acc': val_acc}
     st.session_state[f"_ml_acc_{ticker}"] = val_acc
     return prob
+
+def get_global_ml_probability(ticker_df: pd.DataFrame, volume: pd.Series, global_model, feature_names) -> float:
+    if global_model is None or not feature_names:
+        return 0.5
+    features = extract_standardized_features(ticker_df, volume)
+    if features.empty or not all(c in features.columns for c in feature_names):
+        return 0.5
+    latest = features[feature_names].iloc[-1:].fillna(0)
+    try:
+        return float(global_model.predict_proba(latest)[0][1])
+    except Exception:
+        return 0.5
 
 # ========== SMART MONEY ==========
 def calculate_smart_money_score_normalized(df):
