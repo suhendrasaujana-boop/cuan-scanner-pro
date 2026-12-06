@@ -15,10 +15,42 @@ import joblib
 # ========== PAGE CONFIG WAJIB PALING ATAS ==========
 st.set_page_config(
     layout="wide",
-    page_title="Smart Market Dashboard",
-    page_icon="📊",
+    page_title="Cuan Scanner Pro",
+    page_icon="🔐",
     menu_items={'Get Help': None, 'Report a bug': None, 'About': None}
 )
+
+# ========== PROTEKSI PASSWORD MEMBER ==========
+def check_member_password() -> bool:
+    if st.session_state.get("is_member_authenticated", False):
+        return True
+
+    st.markdown("<br>", unsafe_allow_html=True)
+    col_l, col_c, col_r = st.columns([1, 2, 1])
+    with col_c:
+        st.title("🔐 Akses Member")
+        st.subheader("Cuan Scanner Pro")
+        st.info("Masukkan **Kode Akses** yang Anda terima setelah pembelian untuk membuka aplikasi.")
+        pwd_input = st.text_input("Kode Akses / Password", type="password", placeholder="Ketik kode akses...")
+
+        if st.button("🔓 Masuk ke Aplikasi", type="primary", use_container_width=True):
+            # Mendukung daftar password dipisahkan koma di Secrets, default: CUAN2026
+            try:
+                raw_passwords = st.secrets.get("APP_PASSWORDS", "CUAN2026")
+            except Exception:
+                raw_passwords = "CUAN2026"
+            valid_list = [p.strip() for p in str(raw_passwords).split(",") if p.strip()]
+
+            if pwd_input.strip() in valid_list:
+                st.session_state["is_member_authenticated"] = True
+                st.rerun()
+            else:
+                st.error("❌ Kode akses salah atau sudah tidak aktif. Hubungi admin.")
+        st.caption("⚠️ Alat bantu analisis & edukasi pasar modal. Bukan rekomendasi investasi.")
+    return False
+
+if not check_member_password():
+    st.stop()
 
 # ========== PORTFOLIO OPTIMIZER ==========
 try:
@@ -1291,7 +1323,7 @@ def optimize_portfolio(returns):
 
 # ========== SIDEBAR ==========
 with st.sidebar:
-    st.markdown("# 📊 Smart Market Dashboard")
+    st.markdown("# 📊 Cuan Scanner Pro")
     if IS_CLOUD:
         st.info("☁️ **Mode Cloud** - Performa optimal. Model ML menggunakan data per ticker.")
 
@@ -1355,6 +1387,10 @@ with st.sidebar:
         st.caption("✅ Global ML model loaded")
 
     st.markdown("---")
+    if st.button("🚪 Logout (Keluar Akses)", use_container_width=True):
+        st.session_state["is_member_authenticated"] = False
+        st.rerun()
+
     st.caption("Data dari Yahoo Finance | Update 5 menit")
 
 # ========== LOAD DATA ==========
