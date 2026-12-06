@@ -36,7 +36,7 @@ def check_member_password() -> bool:
 
     # 1. Wajib baca dari st.secrets tanpa fallback password default
     try:
-        secret_raw = st.secrets APP_PASSWORDS = "CUAN2026, BUDI88, ANDI99"
+        secret_raw = st.secrets["APP_PASSWORDS"]
     except Exception:
         st.error("⚠️ Konfigurasi APP_PASSWORDS belum diatur di Streamlit Secrets. Hubungi Admin.")
         return False
