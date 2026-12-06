@@ -32,11 +32,11 @@ def get_active_sessions() -> dict:
 def check_member_password() -> bool:
     active_sessions = get_active_sessions()
 
-    # Buat ID unik untuk browser yang sedang membuka halaman ini
-    if "browser_session_id" not in st.session_state:
-        st.session_state["browser_session_id"] = str(uuid.uuid4())
+    # Gunakan URL Query Params agar ID browser tidak berubah saat di-refresh
+    if "sid" not in st.query_params:
+        st.query_params["sid"] = str(uuid.uuid4())
+    current_sid = st.query_params["sid"]
 
-    current_sid = st.session_state["browser_session_id"]
     logged_pwd = st.session_state.get("logged_in_pwd")
 
     # Cek apakah user sudah login DAN ID browser-nya masih yang paling baru
@@ -58,9 +58,17 @@ def check_member_password() -> bool:
         pwd_input = st.text_input("Kode Akses / Password", type="password", placeholder="Ketik kode akses...")
 
         if st.button("🔓 Masuk ke Aplikasi", type="primary", use_container_width=True):
-            # Fallback ke "CUAN2026" jika secrets belum diatur
-            secret_raw = st.secrets.get("APP_PASSWORDS", "CUAN2026")
-            valid_list = [p.strip() for p in str(secret_raw).split(",") if p.strip()]
+            # Robust secrets parsing
+            try:
+                secret_raw = st.secrets["APP_PASSWORDS"]
+            except Exception:
+                secret_raw = "CUAN2026"
+
+            if isinstance(secret_raw, (list, tuple)):
+                valid_list = [str(p).strip() for p in secret_raw]
+            else:
+                valid_list = [p.strip() for p in str(secret_raw).split(",") if p.strip()]
+
             clean_input = pwd_input.strip()
 
             if not valid_list:
@@ -1422,6 +1430,9 @@ with st.sidebar:
         
         st.session_state["is_member_authenticated"] = False
         st.session_state["logged_in_pwd"] = None
+        # Hapus sid dari URL agar sesi benar-benar bersih
+        if "sid" in st.query_params:
+            del st.query_params["sid"]
         st.rerun()
 
     st.caption("Data dari Yahoo Finance | Update 5 menit")
