@@ -14,6 +14,7 @@ import joblib
 import hmac
 import uuid
 import hashlib
+from ai_agent import render_agent_tab
 
 # ========== PAGE CONFIG WAJIB PALING ATAS ==========
 st.set_page_config(
@@ -1477,9 +1478,10 @@ st.session_state['_ai_risk_note'] = sizing_note_main
 st.session_state['_ai_final_score'] = float(score_main)
 
 # ========== TABS ==========
-tab0, tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9 = st.tabs([
+tab0, tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10 = st.tabs([
     "🎯 Keputusan", "📈 Grafik", "🤖 AI Signal", "🔍 Scanner", "📁 Portfolio",
-    "🧪 Backtest", "📖 Info", "🏦 Smart Money", "🌍 Macro Market", "🔄 Sector Flow"
+    "🧪 Backtest", "📖 Info", "🏦 Smart Money", "🌍 Macro Market", "🔄 Sector Flow",
+    "💬 Tanya AI Agent"
 ])
 
 # ========== TAB 0: KEPUTUSAN FINAL (ALL-IN-ONE) ==========
@@ -2408,6 +2410,19 @@ with tab9:
         st.bar_chart(df_sector.set_index("Sektor"))
     else:
         st.info("Tidak dapat mengambil data sektor.")
+
+# ========== TAB 10: TANYA AI AGENT ==========
+with tab10:
+    render_agent_tab(
+        ticker=ticker,
+        score_main=score_main,
+        entry_0=entry_0,
+        sl_0=sl_0,
+        tp_0=tp_0,
+        fund_data=fund_data,
+        xai_reasons=xai_reasons_main,
+        sig_main=sig_main,
+    )
 
 # ========== FOOTER ==========
 st.markdown("---")
