@@ -1331,8 +1331,8 @@ with st.sidebar:
                 st.session_state.global_ml_model = saved['model']
                 st.session_state.global_feature_names = saved['feature_names']
                 st.success("✅ Global ML model ready")
-            except Exception as e:
-                st.error(f"❌ Gagal memuat model: {e}")
+            except Exception:
+                st.caption("ℹ️ Model global tidak bisa dimuat (beda versi scikit-learn) — otomatis pakai ML per ticker.")
         else:
             st.caption("ℹ️ Model global tidak ditemukan — pakai ML per ticker.")
     else:
@@ -2422,6 +2422,9 @@ with tab10:
         fund_data=fund_data,
         xai_reasons=xai_reasons_main,
         sig_main=sig_main,
+        timeframe=timeframe,
+        mtf_main=mtf_main,
+        unit_label=unit_label,
     )
 
 # ========== FOOTER ==========
