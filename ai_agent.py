@@ -17,7 +17,7 @@ def get_genai_client():
 
 
 def call_llm(system_prompt: str, user_message: str, history: list,
-             use_search: bool = False, model: str = "gemini-2.5-flash") -> str:
+             use_search: bool = False, model: str = None) -> str:
     client = get_genai_client()
     if client is None:
         return "⚠️ GEMINI_API_KEY belum diatur di Streamlit Secrets."
@@ -28,20 +28,33 @@ def call_llm(system_prompt: str, user_message: str, history: list,
         contents.append(types.Content(role=role, parts=[types.Part(text=msg["content"])]))
     contents.append(types.Content(role="user", parts=[types.Part(text=user_message)]))
 
-    config = types.GenerateContentConfig(
-        system_instruction=system_prompt,
-        tools=[types.Tool(google_search=types.GoogleSearch())] if use_search else None,
-    )
+    # Daftar model cadangan kalau model utama tidak tersedia
+    models_to_try = [
+        model or "gemini-3.5-flash-lite",
+        "gemini-flash-lite-latest",
+        "gemini-3.5-flash",
+        "gemini-2.5-flash-lite",
+    ]
 
-    try:
-        resp = client.models.generate_content(
-            model=model,
-            contents=contents,
-            config=config,
-        )
-        return resp.text or "⚠️ LLM tidak mengembalikan teks."
-    except Exception as e:
-        return f"❌ Gagal memanggil LLM: {e}"
+    last_error = None
+    for model_name in models_to_try:
+        try:
+            config = types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                tools=[types.Tool(google_search=types.GoogleSearch())] if use_search else None,
+            )
+            resp = client.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=config,
+            )
+            if resp and getattr(resp, "text", None):
+                return resp.text
+        except Exception as e:
+            last_error = e
+            continue
+
+    return f"❌ Gagal memanggil LLM. Error terakhir: {last_error}"
 
 
 # ---------- 2. NEWS TOOL (RSS gratis) ----------
@@ -179,7 +192,6 @@ def render_agent_tab(ticker, score_main, entry_0, sl_0, tp_0,
                     user_message=user_q,
                     history=st.session_state.agent_messages[:-1],
                     use_search=False,
-                    model="gemini-2.5-flash",
                 )
             st.markdown(answer)
 
